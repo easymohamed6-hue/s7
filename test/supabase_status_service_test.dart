@@ -15,6 +15,11 @@ void main() {
       expect(request.url.queryParameters, {'select': 'status', 'id': 'eq.1'});
       expect(request.headers['apikey'], anonKey);
       expect(request.headers['authorization'], 'Bearer $anonKey');
+      expect(
+        request.headers['cache-control'],
+        'no-cache, no-store, max-age=0',
+      );
+      expect(request.headers['pragma'], 'no-cache');
       return http.Response(
         jsonEncode([
           {'status': 'open'},

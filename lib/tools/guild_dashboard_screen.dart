@@ -251,34 +251,21 @@ class _CreateChannelDialogState extends State<_CreateChannelDialog> {
   static const _maxChannelsPerRequest = 10;
 
   final _channelCountController = TextEditingController(text: '1');
-  final _nameControllers = <TextEditingController>[TextEditingController()];
+  final _channelNameController = TextEditingController();
   bool _isCreating = false;
   String? _errorMessage;
 
   @override
   void dispose() {
     _channelCountController.dispose();
-    for (final controller in _nameControllers) {
-      controller.dispose();
-    }
+    _channelNameController.dispose();
     super.dispose();
   }
 
-  void _updateChannelCount(String value) {
-    final count = int.tryParse(value);
-    if (count == null || count < 1 || count > _maxChannelsPerRequest) {
-      return;
+  void _clearError(String value) {
+    if (_errorMessage != null) {
+      setState(() => _errorMessage = null);
     }
-
-    setState(() {
-      while (_nameControllers.length < count) {
-        _nameControllers.add(TextEditingController());
-      }
-      while (_nameControllers.length > count) {
-        _nameControllers.removeLast().dispose();
-      }
-      _errorMessage = null;
-    });
   }
 
   Future<void> _createChannels() async {
@@ -290,13 +277,10 @@ class _CreateChannelDialogState extends State<_CreateChannelDialog> {
       return;
     }
 
-    final names = _nameControllers
-        .map((controller) => controller.text.trim())
-        .toList();
-    if (names.length != count ||
-        names.any((name) => name.isEmpty || name.length > 100)) {
+    final name = _channelNameController.text.trim();
+    if (name.isEmpty || name.length > 100) {
       setState(() {
-        _errorMessage = 'أدخل اسمًا لكل روم، على ألا يتجاوز الاسم 100 حرف.';
+        _errorMessage = 'أدخل اسمًا للرومات، على ألا يتجاوز 100 حرف.';
       });
       return;
     }
@@ -308,7 +292,7 @@ class _CreateChannelDialogState extends State<_CreateChannelDialog> {
 
     var createdCount = 0;
     try {
-      for (final name in names) {
+      for (var index = 0; index < count; index++) {
         await widget.createChannel(widget.botToken, widget.guildId, name);
         createdCount++;
       }
@@ -348,11 +332,6 @@ class _CreateChannelDialogState extends State<_CreateChannelDialog> {
   ) {
     setState(() {
       if (createdCount > 0) {
-        final createdControllers = _nameControllers.take(createdCount).toList();
-        _nameControllers.removeRange(0, createdCount);
-        for (final controller in createdControllers) {
-          controller.dispose();
-        }
         final remainingCount = requestedCount - createdCount;
         _channelCountController.text = '$remainingCount';
         _errorMessage =
@@ -384,28 +363,24 @@ class _CreateChannelDialogState extends State<_CreateChannelDialog> {
               key: const ValueKey<String>('new-channel-count-field'),
               controller: _channelCountController,
               keyboardType: TextInputType.number,
-              onChanged: _updateChannelCount,
+              onChanged: _clearError,
               decoration: const InputDecoration(
                 labelText: 'عدد الرومات (من 1 إلى 10)',
                 hintText: '1',
               ),
             ),
             const SizedBox(height: 8),
-            for (var index = 0; index < _nameControllers.length; index++)
-              TextField(
-                key: ValueKey<String>(
-                  index == 0
-                      ? 'new-channel-name-field'
-                      : 'new-channel-name-field-$index',
-                ),
-                controller: _nameControllers[index],
-                maxLength: 100,
-                textDirection: TextDirection.ltr,
-                decoration: InputDecoration(
-                  labelText: 'اسم الروم ${index + 1}',
-                  hintText: 'مثال: announcements',
-                ),
+            TextField(
+              key: const ValueKey<String>('new-channel-name-field'),
+              controller: _channelNameController,
+              maxLength: 100,
+              onChanged: _clearError,
+              textDirection: TextDirection.ltr,
+              decoration: const InputDecoration(
+                labelText: 'اسم الروم',
+                hintText: 'مثال: announcements',
               ),
+            ),
             if (_errorMessage != null)
               Text(
                 _errorMessage!,

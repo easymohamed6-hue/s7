@@ -8,7 +8,11 @@ const _projectUrl = String.fromEnvironment(
   'SUPABASE_URL',
   defaultValue: _defaultProjectUrl,
 );
-const _anonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+const _anonKey = String.fromEnvironment(
+  'SUPABASE_ANON_KEY',
+  defaultValue:
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVvd2hicWh0c3Vvcmx4dHh5bnl0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc4NTcxMzEsImV4cCI6MjExMzQzMzEzMX0.nmpRlpF1iayd4L9aP76fgt3V7UdvQb5vkGGqxMo208g',
+);
 
 class SupabaseStatusException implements Exception {
   const SupabaseStatusException(this.message);
@@ -48,6 +52,8 @@ Future<bool> fetchAppOpenStatus({
             'apikey': key.trim(),
             'Authorization': 'Bearer ${key.trim()}',
             'Accept': 'application/json',
+            'Cache-Control': 'no-cache, no-store, max-age=0',
+            'Pragma': 'no-cache',
           },
         )
         .timeout(const Duration(seconds: 10));

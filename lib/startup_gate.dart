@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
@@ -30,23 +32,46 @@ class StartupGate extends StatefulWidget {
   State<StartupGate> createState() => _StartupGateState();
 }
 
-class _StartupGateState extends State<StartupGate> {
+class _StartupGateState extends State<StartupGate> with WidgetsBindingObserver {
+  static const _statusRefreshInterval = Duration(seconds: 30);
+
   _StartupState _state = _StartupState.checking;
   bool _isRetrying = false;
+  Timer? _statusRefreshTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _checkStatus();
+    _statusRefreshTimer = Timer.periodic(
+      _statusRefreshInterval,
+      (_) => _checkStatus(showLoading: false),
+    );
   }
 
-  Future<void> _checkStatus() async {
-    if (mounted) {
-      setState(() {
-        _state = _StartupState.checking;
-        _isRetrying = true;
-      });
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _statusRefreshTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkStatus(showLoading: false);
     }
+  }
+
+  Future<void> _checkStatus({bool showLoading = true}) async {
+    if (!mounted || _isRetrying) return;
+    setState(() {
+      if (showLoading) {
+        _state = _StartupState.checking;
+      }
+      _isRetrying = true;
+    });
     try {
       final isOpen = await widget.checkStatus();
       if (!mounted) return;

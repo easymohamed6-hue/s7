@@ -46,6 +46,34 @@ void main() {
     expect(find.text('حدث خطأ'), findsNothing);
   });
 
+  testWidgets('rechecks status while the app remains open', (tester) async {
+    var isOpen = true;
+    var checks = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StartupGate(
+          homeBuilder: (_) => const Text('normal app'),
+          checkStatus: () async {
+            checks++;
+            return isOpen;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(checks, 1);
+    expect(find.text('normal app'), findsOneWidget);
+
+    isOpen = false;
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pumpAndSettle();
+
+    expect(checks, 2);
+    expect(find.text('حدث خطأ'), findsOneWidget);
+    expect(find.text('normal app'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('shows retry after a status error and opens when retried', (
     tester,
   ) async {

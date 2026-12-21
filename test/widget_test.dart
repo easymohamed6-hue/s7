@@ -144,22 +144,13 @@ void main() {
       find.byKey(const ValueKey('new-channel-count-field')),
       '2',
     );
-    await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('new-channel-name-field-1')),
-      findsOneWidget,
-    );
     await tester.enterText(
       find.byKey(const ValueKey('new-channel-name-field')),
       'news',
     );
-    await tester.enterText(
-      find.byKey(const ValueKey('new-channel-name-field-1')),
-      'events',
-    );
     await tester.tap(find.byKey(const ValueKey('confirm-create-channel')));
     await tester.pumpAndSettle();
-    expect(createdChannels, ['general', 'news', 'events']);
+    expect(createdChannels, ['general', 'news', 'news']);
     expect(find.text('تم إنشاء جميع الرومات (2) بنجاح.'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('guild-dashboard-1')));
@@ -171,7 +162,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('confirm-create-channel')));
     await tester.pumpAndSettle();
     expect(find.text('حدد عددًا من 1 إلى 10 رومات.'), findsOneWidget);
-    expect(createdChannels, ['general', 'news', 'events']);
+    expect(createdChannels, ['general', 'news', 'news']);
     await tester.tap(find.text('إلغاء'));
     await tester.pumpAndSettle();
 
