@@ -9,10 +9,13 @@ class BotTokenScreen extends StatefulWidget {
   const BotTokenScreen({
     super.key,
     this.fetchGuilds = fetchDiscordGuilds,
+    this.fetchChannels = fetchDiscordGuildChannels,
     this.createChannel = createDiscordGuildChannel,
   });
 
   final Future<List<DiscordGuild>> Function(String token) fetchGuilds;
+  final Future<List<DiscordChannel>> Function(String token, String guildId)
+  fetchChannels;
   final CreateGuildChannel createChannel;
 
   @override
@@ -57,6 +60,7 @@ class _BotTokenScreenState extends State<BotTokenScreen> {
           builder: (_) => GuildsScreen(
             guilds: guilds,
             botToken: token,
+            fetchChannels: widget.fetchChannels,
             createChannel: widget.createChannel,
           ),
         ),

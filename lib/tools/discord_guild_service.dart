@@ -3,7 +3,10 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-const _configuredApiBaseUrl = String.fromEnvironment('TCORD_API_BASE_URL');
+const _configuredApiBaseUrl = String.fromEnvironment(
+  'TCORD_API_BASE_URL',
+  defaultValue: 'https://s7-production-0c8ed1f8.up.railway.app',
+);
 
 class DiscordGuild {
   const DiscordGuild({

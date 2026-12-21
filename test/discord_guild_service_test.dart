@@ -8,6 +8,24 @@ import 'package:tcord/tools/discord_guild_service.dart';
 const _apiBaseUri = 'https://api.example.test';
 
 void main() {
+  test(
+    'uses the deployed Railway API when no build define is provided',
+    () async {
+      final client = MockClient((request) async {
+        expect(
+          request.url.origin,
+          'https://s7-production-0c8ed1f8.up.railway.app',
+        );
+        return http.Response(jsonEncode({'data': []}), 200);
+      });
+
+      final guilds = await fetchDiscordGuilds('test-token', client: client);
+
+      expect(guilds, isEmpty);
+      client.close();
+    },
+  );
+
   test('sends the entered token to the API in the request body', () async {
     final client = MockClient((request) async {
       expect(request.method, 'POST');

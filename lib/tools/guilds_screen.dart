@@ -9,11 +9,14 @@ class GuildsScreen extends StatelessWidget {
     super.key,
     required this.guilds,
     required this.botToken,
+    this.fetchChannels = fetchDiscordGuildChannels,
     this.createChannel = createDiscordGuildChannel,
   });
 
   final List<DiscordGuild> guilds;
   final String botToken;
+  final Future<List<DiscordChannel>> Function(String token, String guildId)
+  fetchChannels;
   final CreateGuildChannel createChannel;
 
   static const _background = Color(0xFF151515);
@@ -77,6 +80,7 @@ class GuildsScreen extends StatelessWidget {
                                 builder: (_) => GuildDashboardScreen(
                                   guild: guild,
                                   botToken: botToken,
+                                  fetchChannels: fetchChannels,
                                   createChannel: createChannel,
                                 ),
                               ),

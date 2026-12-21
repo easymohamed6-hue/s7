@@ -55,6 +55,11 @@ void main() {
               DiscordGuild(id: '456', name: 'Owned server', isOwner: true),
             ];
           },
+          fetchChannels: (token, guildId) async {
+            throw const DiscordGuildException(
+              'رابط خدمة Railway غير مضبوط. استخدم رابط HTTPS عند بناء التطبيق.',
+            );
+          },
           createChannel: (token, guildId, name) async {
             expect(token, 'test-token');
             expect(guildId, '123');
@@ -123,10 +128,19 @@ void main() {
           .childAspectRatio,
       1.35,
     );
-
     await tester.tap(find.byKey(const ValueKey('guild-dashboard-1')));
     await tester.pumpAndSettle();
     expect(find.text('إنشاء رومات نصية'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('confirm-create-channel')));
+    await tester.pumpAndSettle();
+    expect(createdChannel, 'tcord-tool');
+    expect(createdChannels, ['tcord-tool']);
+    expect(find.text('تم إنشاء الروم بنجاح.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('guild-dashboard-1')));
+    await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const ValueKey('new-channel-name-field')),
       'general',
@@ -150,7 +164,7 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('confirm-create-channel')));
     await tester.pumpAndSettle();
-    expect(createdChannels, ['general', 'news', 'news']);
+    expect(createdChannels, ['tcord-tool', 'general', 'news', 'news']);
     expect(find.text('تم إنشاء جميع الرومات (2) بنجاح.'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('guild-dashboard-1')));
@@ -162,7 +176,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('confirm-create-channel')));
     await tester.pumpAndSettle();
     expect(find.text('حدد عددًا من 1 إلى 20 رومات.'), findsOneWidget);
-    expect(createdChannels, ['general', 'news', 'news']);
+    expect(createdChannels, ['tcord-tool', 'general', 'news', 'news']);
     await tester.tap(find.text('إلغاء'));
     await tester.pumpAndSettle();
 

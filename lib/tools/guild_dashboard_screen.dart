@@ -277,10 +277,11 @@ class _CreateChannelDialogState extends State<_CreateChannelDialog> {
       return;
     }
 
-    final name = _channelNameController.text.trim();
-    if (name.isEmpty || name.length > 100) {
+    final enteredName = _channelNameController.text.trim();
+    final name = enteredName.isEmpty ? 'tcord-tool' : enteredName;
+    if (name.length > 100) {
       setState(() {
-        _errorMessage = 'أدخل اسمًا للرومات، على ألا يتجاوز 100 حرف.';
+        _errorMessage = 'يجب ألا يتجاوز اسم الروم 100 حرف.';
       });
       return;
     }
@@ -378,7 +379,7 @@ class _CreateChannelDialogState extends State<_CreateChannelDialog> {
               textDirection: TextDirection.ltr,
               decoration: const InputDecoration(
                 labelText: 'اسم الروم',
-                hintText: 'مثال: announcements',
+                hintText: 'اتركه فارغًا لاستخدام tcord-tool',
               ),
             ),
             if (_errorMessage != null)
