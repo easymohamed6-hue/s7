@@ -248,7 +248,7 @@ class _CreateChannelDialog extends StatefulWidget {
 }
 
 class _CreateChannelDialogState extends State<_CreateChannelDialog> {
-  static const _maxChannelsPerRequest = 10;
+  static const _maxChannelsPerRequest = 20;
 
   final _channelCountController = TextEditingController(text: '1');
   final _channelNameController = TextEditingController();
@@ -365,7 +365,7 @@ class _CreateChannelDialogState extends State<_CreateChannelDialog> {
               keyboardType: TextInputType.number,
               onChanged: _clearError,
               decoration: const InputDecoration(
-                labelText: 'عدد الرومات (من 1 إلى 10)',
+                labelText: 'عدد الرومات (من 1 إلى 20)',
                 hintText: '1',
               ),
             ),

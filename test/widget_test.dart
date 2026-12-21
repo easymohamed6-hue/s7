@@ -157,11 +157,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const ValueKey('new-channel-count-field')),
-      '11',
+      '21',
     );
     await tester.tap(find.byKey(const ValueKey('confirm-create-channel')));
     await tester.pumpAndSettle();
-    expect(find.text('حدد عددًا من 1 إلى 10 رومات.'), findsOneWidget);
+    expect(find.text('حدد عددًا من 1 إلى 20 رومات.'), findsOneWidget);
     expect(createdChannels, ['general', 'news', 'news']);
     await tester.tap(find.text('إلغاء'));
     await tester.pumpAndSettle();
