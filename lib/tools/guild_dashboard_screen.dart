@@ -607,7 +607,9 @@ class _ChannelActionDialogState extends State<_ChannelActionDialog> {
         _channels = channels
             .where((channel) => _isDeleting || [0, 5].contains(channel.type))
             .toList(growable: false);
-        _selectedChannelId = _channels.isEmpty ? null : _channels.first.id;
+        _selectedChannelId = _isDeleting || _channels.isEmpty
+            ? null
+            : _channels.first.id;
         _isLoadingChannels = false;
       });
     } on DiscordGuildException catch (error) {
@@ -637,7 +639,11 @@ class _ChannelActionDialogState extends State<_ChannelActionDialog> {
   Future<void> _submit() async {
     final channelId = _selectedChannelId;
     if (channelId == null) {
-      setState(() => _errorMessage = 'لا يوجد روم مناسب في هذا السيرفر.');
+      setState(
+        () => _errorMessage = _isDeleting
+            ? 'اختر الروم الذي تريد حذفه.'
+            : 'لا يوجد روم مناسب في هذا السيرفر.',
+      );
       return;
     }
     final channel = _channels.firstWhere((item) => item.id == channelId);
@@ -735,6 +741,30 @@ class _ChannelActionDialogState extends State<_ChannelActionDialog> {
               const Text(
                 'لا توجد رومات مناسبة في هذا السيرفر.',
                 style: TextStyle(color: Color(0xFFD0D0D0)),
+              )
+            else if (_isDeleting)
+              RadioGroup<String>(
+                groupValue: _selectedChannelId,
+                onChanged: (value) {
+                  if (!_isSubmitting) {
+                    setState(() => _selectedChannelId = value);
+                  }
+                },
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text(
+                      'اختر الروم الذي تريد حذفه:',
+                      style: TextStyle(color: Color(0xFFD0D0D0)),
+                    ),
+                    for (final channel in _channels)
+                      RadioListTile<String>(
+                        key: ValueKey<String>('delete-channel-${channel.id}'),
+                        value: channel.id,
+                        title: Text(_channelLabel(channel)),
+                      ),
+                  ],
+                ),
               )
             else
               DropdownButtonFormField<String>(

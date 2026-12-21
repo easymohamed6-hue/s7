@@ -228,7 +228,11 @@ void main() {
           fetchChannels: (token, guildId) async {
             expect(token, 'test-token');
             expect(guildId, '123');
-            return const [DiscordChannel(id: '456', name: 'general', type: 0)];
+            return const [
+              DiscordChannel(id: '456', name: 'general', type: 0),
+              DiscordChannel(id: '457', name: 'voice', type: 2),
+              DiscordChannel(id: '458', name: 'category', type: 4),
+            ];
           },
           fetchRoles: (token, guildId) async => const [
             DiscordRole(id: '123', name: '@everyone', isManaged: false),
@@ -282,12 +286,17 @@ void main() {
     await tester.ensureVisible(find.byKey(const ValueKey('guild-dashboard-4')));
     await tester.tap(find.byKey(const ValueKey('guild-dashboard-4')));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('delete-channel-456')), findsOneWidget);
+    expect(find.byKey(const ValueKey('delete-channel-457')), findsOneWidget);
+    expect(find.byKey(const ValueKey('delete-channel-458')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('delete-channel-457')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('confirm-channel-action')));
     await tester.pumpAndSettle();
     expect(actions, hasLength(2));
     await tester.tap(find.text('حذف الروم'));
     await tester.pumpAndSettle();
-    expect(actions.last, 'delete-channel:123:456');
+    expect(actions.last, 'delete-channel:123:457');
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
 
