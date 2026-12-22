@@ -1,12 +1,19 @@
 import asyncio
+import logging
 import os
 import re
 import time
 from collections import deque
+from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID
 from urllib.parse import quote, urlparse
 
+import discord
 import httpx
+from cryptography.fernet import Fernet, InvalidToken
+from discord import app_commands
+from discord.ext import commands
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,10 +23,17 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 DISCORD_API = "https://discord.com/api/v10"
 ID_PATTERN = re.compile(r"^\d{1,20}$")
 TOOL_KEY = "bot_servers"
+MAKER_BOTS_TOOL_KEY = "maker_bots"
 API_REQUEST_LIMIT = 60
 API_REQUEST_WINDOW_SECONDS = 60
+MAKER_BOT_POLL_SECONDS = 15
+logger = logging.getLogger(__name__)
 _user_request_times: dict[str, deque[float]] = {}
 _rate_limit_lock = asyncio.Lock()
+_maker_bot_worker_task: asyncio.Task[None] | None = None
+_active_maker_bots: dict[
+    str, tuple[tuple[str, ...], discord.Client, asyncio.Task[None]]
+] = {}
 
 ALLOWED_ORIGINS = [
     origin.strip()
@@ -70,11 +84,63 @@ class ActionRequest(BaseModel):
         return value.strip() if value is not None else None
 
 
+class MakerBotCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    botToken: str = Field(min_length=20, max_length=300)
+    applicationId: str = Field(min_length=17, max_length=20)
+    guildId: str = Field(min_length=17, max_length=20)
+    voiceChannelId: str | None = Field(default=None, min_length=17, max_length=20)
+    modules: list[str] = Field(min_length=1, max_length=3)
+
+    @field_validator("botToken")
+    @classmethod
+    def trim_bot_token(cls, value: str) -> str:
+        token = value.strip()
+        if not token:
+            raise ValueError("bot token is required")
+        return token
+
+    @field_validator("applicationId", "guildId")
+    @classmethod
+    def validate_maker_bot_ids(cls, value: str) -> str:
+        normalized = value.strip()
+        if not re.fullmatch(r"^\d{17,20}$", normalized):
+            raise ValueError("invalid Discord ID")
+        return normalized
+
+    @field_validator("voiceChannelId")
+    @classmethod
+    def validate_voice_channel_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not re.fullmatch(r"^\d{17,20}$", normalized):
+            raise ValueError("invalid Discord ID")
+        return normalized
+
+    @field_validator("modules")
+    @classmethod
+    def validate_maker_bot_modules(cls, values: list[str]) -> list[str]:
+        supported = {"voice_presence", "help", "ping"}
+        if not values or len(set(values)) != len(values):
+            raise ValueError("choose unique modules")
+        if not set(values).issubset(supported):
+            raise ValueError("unsupported module")
+        return values
+
+
+class MakerBotEnabledRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
 app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["authorization", "content-type"],
 )
 
@@ -218,6 +284,19 @@ async def require_enabled_tool() -> None:
     )
 
 
+async def require_maker_bots_enabled() -> None:
+    await _require_open_control(
+        "app_control",
+        {"id": "eq.1"},
+        "التطبيق",
+    )
+    await _require_open_control(
+        "tool_control",
+        {"tool_key": f"eq.{MAKER_BOTS_TOOL_KEY}"},
+        "أداة Maker Bots",
+    )
+
+
 async def require_request_limit(
     user_id: str = Depends(require_authenticated_user),
 ) -> None:
@@ -244,6 +323,85 @@ def _protected_api_dependencies() -> list[Any]:
         Depends(require_request_limit),
         Depends(require_enabled_tool),
     ]
+
+
+def _maker_bot_api_dependencies() -> list[Any]:
+    return [
+        Depends(require_authenticated_user),
+        Depends(require_request_limit),
+        Depends(require_maker_bots_enabled),
+    ]
+
+
+def _supabase_service_key() -> str:
+    service_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not service_key:
+        raise ApiError(503, "خدمة إدارة البوتات غير مضبوطة على الخادم.")
+    return service_key
+
+
+async def _supabase_admin_request(
+    method: str,
+    path: str,
+    *,
+    params: dict[str, str] | None = None,
+    body: Any = None,
+    prefer: str | None = None,
+) -> httpx.Response:
+    project_url, _ = _supabase_settings()
+    service_key = _supabase_service_key()
+    headers = {
+        "apikey": service_key,
+        "Authorization": f"Bearer {service_key}",
+        "Content-Type": "application/json",
+    }
+    if prefer:
+        headers["Prefer"] = prefer
+    try:
+        async with httpx.AsyncClient(timeout=12) as client:
+            response = await client.request(
+                method,
+                f"{project_url}{path}",
+                params=params,
+                headers=headers,
+                json=body,
+            )
+    except httpx.HTTPError as error:
+        raise ApiError(503, "تعذر الاتصال بخدمة إدارة البوتات.") from error
+    if response.status_code == 409:
+        raise ApiError(409, "هذا البوت مسجل بالفعل في Maker Bots.")
+    if not response.is_success:
+        logger.warning(
+            "Supabase bot-management request failed with status %s",
+            response.status_code,
+        )
+        raise ApiError(503, "تعذر حفظ بيانات البوت على الخادم.")
+    return response
+
+
+def _maker_bot_fernet() -> Fernet:
+    key = os.getenv("MAKER_BOT_ENCRYPTION_KEY", "").strip()
+    if not key:
+        raise ApiError(503, "تشفير توكنات البوت غير مضبوط على الخادم.")
+    try:
+        return Fernet(key.encode("ascii"))
+    except (ValueError, UnicodeEncodeError) as error:
+        raise ApiError(503, "مفتاح تشفير توكنات البوت غير صالح.") from error
+
+
+def _maker_bot_response(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row.get("id"),
+        "applicationId": row.get("application_id"),
+        "botName": row.get("bot_name"),
+        "guildId": row.get("guild_id"),
+        "voiceChannelId": row.get("voice_channel_id"),
+        "modules": row.get("modules"),
+        "enabled": row.get("enabled"),
+        "status": row.get("status"),
+        "statusMessage": row.get("status_message"),
+        "createdAt": row.get("created_at"),
+    }
 
 
 def required(value: str | None, label: str, max_length: int) -> str:
@@ -316,6 +474,162 @@ def response_data(data: Any) -> dict[str, Any]:
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/maker-bots", dependencies=_maker_bot_api_dependencies())
+async def list_maker_bots(
+    user_id: str = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    response = await _supabase_admin_request(
+        "GET",
+        "/rest/v1/maker_bots",
+        params={
+            "select": (
+                "id,application_id,bot_name,guild_id,voice_channel_id,"
+                "modules,enabled,status,status_message,created_at"
+            ),
+            "owner_id": f"eq.{user_id}",
+            "order": "created_at.desc",
+        },
+    )
+    try:
+        rows = response.json()
+    except ValueError as error:
+        raise ApiError(503, "استجابة غير متوقعة من خدمة إدارة البوتات.") from error
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ApiError(503, "استجابة غير متوقعة من خدمة إدارة البوتات.")
+    return response_data([_maker_bot_response(row) for row in rows])
+
+
+@app.post("/api/maker-bots", dependencies=_maker_bot_api_dependencies())
+async def create_maker_bot(
+    request: MakerBotCreateRequest,
+    user_id: str = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    bot_user = await discord_request(
+        request.botToken,
+        "GET",
+        "/users/@me",
+    )
+    if (
+        not isinstance(bot_user, dict)
+        or bot_user.get("id") != request.applicationId
+        or not isinstance(bot_user.get("username"), str)
+    ):
+        raise ApiError(400, "Application ID لا يطابق هوية البوت.")
+
+    if "voice_presence" in request.modules:
+        if request.voiceChannelId is None:
+            raise ApiError(400, "أدخل ID الروم الصوتي لاستخدام ميزة البقاء فيه.")
+        channels = await discord_request(
+            request.botToken,
+            "GET",
+            channel_path(request.guildId),
+        )
+        voice_channel = (
+            next(
+                (
+                    channel
+                    for channel in channels
+                    if isinstance(channel, dict)
+                    and channel.get("id") == request.voiceChannelId
+                ),
+                None,
+            )
+            if isinstance(channels, list)
+            else None
+        )
+        if voice_channel is None or voice_channel.get("type") not in (2, 13):
+            raise ApiError(400, "اختر رومًا صوتيًا موجودًا في السيرفر المحدد.")
+
+    encrypted_token = _maker_bot_fernet().encrypt(
+        request.botToken.encode("utf-8")
+    ).decode("ascii")
+    response = await _supabase_admin_request(
+        "POST",
+        "/rest/v1/maker_bots",
+        body={
+            "owner_id": user_id,
+            "application_id": request.applicationId,
+            "bot_name": bot_user["username"],
+            "guild_id": request.guildId,
+            "voice_channel_id": request.voiceChannelId,
+            "modules": request.modules,
+            "enabled": True,
+            "status": "starting",
+            "status_message": None,
+            "encrypted_token": encrypted_token,
+        },
+        prefer="return=representation",
+    )
+    try:
+        rows = response.json()
+    except ValueError as error:
+        raise ApiError(503, "استجابة غير متوقعة من خدمة إدارة البوتات.") from error
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise ApiError(503, "تعذر إنشاء سجل البوت.")
+    return response_data(_maker_bot_response(rows[0]))
+
+
+@app.patch(
+    "/api/maker-bots/{bot_id}",
+    dependencies=_maker_bot_api_dependencies(),
+)
+async def set_maker_bot_enabled(
+    bot_id: UUID,
+    request: MakerBotEnabledRequest,
+    user_id: str = Depends(require_authenticated_user),
+) -> dict[str, Any]:
+    enabled = request.enabled
+    response = await _supabase_admin_request(
+        "PATCH",
+        "/rest/v1/maker_bots",
+        params={
+            "id": f"eq.{bot_id}",
+            "owner_id": f"eq.{user_id}",
+        },
+        body={
+            "enabled": enabled,
+            "status": "starting" if enabled else "stopped",
+            "status_message": None if enabled else "تم الإيقاف من لوحة التحكم.",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        },
+        prefer="return=representation",
+    )
+    try:
+        rows = response.json()
+    except ValueError as error:
+        raise ApiError(503, "استجابة غير متوقعة من خدمة إدارة البوتات.") from error
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise ApiError(404, "لم يتم العثور على هذا البوت في حسابك.")
+    return response_data(_maker_bot_response(rows[0]))
+
+
+@app.delete(
+    "/api/maker-bots/{bot_id}",
+    dependencies=_maker_bot_api_dependencies(),
+)
+async def delete_maker_bot(
+    bot_id: UUID,
+    user_id: str = Depends(require_authenticated_user),
+) -> dict[str, bool]:
+    response = await _supabase_admin_request(
+        "DELETE",
+        "/rest/v1/maker_bots",
+        params={
+            "id": f"eq.{bot_id}",
+            "owner_id": f"eq.{user_id}",
+        },
+        prefer="return=representation",
+    )
+    try:
+        rows = response.json()
+    except ValueError as error:
+        raise ApiError(503, "استجابة غير متوقعة من خدمة إدارة البوتات.") from error
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ApiError(404, "لم يتم العثور على هذا البوت في حسابك.")
+    await _stop_maker_bot(str(bot_id))
+    return {"deleted": True}
 
 
 @app.post("/api/guilds", dependencies=_protected_api_dependencies())
@@ -505,3 +819,293 @@ async def ban_member(request: ActionRequest) -> dict[str, Any]:
         audit_reason=reason or "Ban member requested from TCord",
     )
     return response_data(result)
+
+
+async def _maker_bot_rows() -> list[dict[str, Any]]:
+    response = await _supabase_admin_request(
+        "GET",
+        "/rest/v1/maker_bots",
+        params={
+            "select": (
+                "id,application_id,bot_name,guild_id,voice_channel_id,"
+                "modules,encrypted_token"
+            ),
+            "enabled": "eq.true",
+        },
+    )
+    try:
+        rows = response.json()
+    except ValueError as error:
+        raise ApiError(503, "استجابة غير متوقعة من خدمة إدارة البوتات.") from error
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ApiError(503, "استجابة غير متوقعة من خدمة إدارة البوتات.")
+    return rows
+
+
+async def _set_maker_bot_status(
+    bot_id: str,
+    status: str,
+    message: str | None,
+    *,
+    enabled: bool | None = None,
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    body: dict[str, Any] = {
+        "status": status,
+        "status_message": message,
+        "updated_at": now,
+    }
+    if status == "running":
+        body["last_seen_at"] = now
+    if enabled is not None:
+        body["enabled"] = enabled
+    await _supabase_admin_request(
+        "PATCH",
+        "/rest/v1/maker_bots",
+        params={"id": f"eq.{bot_id}"},
+        body=body,
+    )
+
+
+def _maker_bot_signature(row: dict[str, Any]) -> tuple[str, ...]:
+    required_fields = (
+        "id",
+        "application_id",
+        "guild_id",
+        "encrypted_token",
+    )
+    if any(not isinstance(row.get(field), str) for field in required_fields):
+        raise ApiError(503, "إعدادات أحد البوتات المخزنة غير صالحة.")
+    modules = row.get("modules")
+    if not isinstance(modules, list) or not all(
+        isinstance(module, str) for module in modules
+    ):
+        raise ApiError(503, "إعدادات أحد البوتات المخزنة غير صالحة.")
+    voice_channel_id = row.get("voice_channel_id")
+    if voice_channel_id is not None and not isinstance(voice_channel_id, str):
+        raise ApiError(503, "إعدادات أحد البوتات المخزنة غير صالحة.")
+    return (
+        row["application_id"],
+        row["guild_id"],
+        voice_channel_id or "",
+        row["encrypted_token"],
+        *sorted(modules),
+    )
+
+
+def _create_maker_bot_client(row: dict[str, Any]) -> commands.Bot:
+    bot_id = row["id"]
+    guild_id = int(row["guild_id"])
+    modules = set(row["modules"])
+    guild = discord.Object(id=guild_id)
+    intents = discord.Intents.none()
+    intents.guilds = True
+    intents.voice_states = "voice_presence" in modules
+
+    class MakerBotClient(commands.Bot):
+        async def setup_hook(self) -> None:
+            await self.tree.sync(guild=guild)
+
+    client = MakerBotClient(command_prefix="!", intents=intents)
+
+    if "ping" in modules:
+
+        async def ping_command(interaction: discord.Interaction) -> None:
+            await interaction.response.send_message("Pong!", ephemeral=True)
+
+        client.tree.add_command(
+            app_commands.Command(
+                name="ping",
+                description="Check whether the bot is responding.",
+                callback=ping_command,
+            ),
+            guild=guild,
+        )
+
+    if "help" in modules:
+
+        async def help_command(interaction: discord.Interaction) -> None:
+            enabled_commands = [
+                f"/{name}" for name in ("help", "ping") if name in modules
+            ]
+            description = "الأوامر المتاحة: " + "، ".join(enabled_commands)
+            await interaction.response.send_message(description, ephemeral=True)
+
+        client.tree.add_command(
+            app_commands.Command(
+                name="help",
+                description="Show the bot's available commands.",
+                callback=help_command,
+            ),
+            guild=guild,
+        )
+
+    @client.event
+    async def on_ready() -> None:
+        if "voice_presence" in modules:
+            try:
+                target_guild = client.get_guild(guild_id)
+                voice_channel_id = row.get("voice_channel_id")
+                channel = (
+                    target_guild.get_channel(int(voice_channel_id))
+                    if target_guild is not None and isinstance(voice_channel_id, str)
+                    else None
+                )
+                if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+                    await _set_maker_bot_status(
+                        bot_id,
+                        "error",
+                        "روم الصوت غير متاح للبوت. تحقق من السيرفر والروم.",
+                        enabled=False,
+                    )
+                    await client.close()
+                    return
+                current_voice = next(
+                    (
+                        voice
+                        for voice in client.voice_clients
+                        if voice.guild.id == guild_id
+                    ),
+                    None,
+                )
+                if current_voice is None or not current_voice.is_connected():
+                    await channel.connect(timeout=20, reconnect=True)
+            except (
+                asyncio.TimeoutError,
+                discord.ClientException,
+                discord.Forbidden,
+                discord.HTTPException,
+            ):
+                logger.exception("Maker Bot voice connection failed for %s", bot_id)
+                await _set_maker_bot_status(
+                    bot_id,
+                    "error",
+                    "تعذر الاتصال بالروم الصوتي. تحقق من صلاحيات البوت.",
+                    enabled=False,
+                )
+                await client.close()
+                return
+
+        await _set_maker_bot_status(bot_id, "running", None)
+
+    return client
+
+
+async def _stop_maker_bot(bot_id: str) -> None:
+    active = _active_maker_bots.pop(bot_id, None)
+    if active is None:
+        return
+    _, client, task = active
+    await client.close()
+    if not task.done():
+        task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def _stop_all_maker_bots() -> None:
+    for bot_id in list(_active_maker_bots):
+        await _stop_maker_bot(bot_id)
+
+
+async def _reconcile_maker_bots() -> None:
+    try:
+        await require_maker_bots_enabled()
+    except ApiError as error:
+        if error.status_code != 403:
+            raise
+        await _stop_all_maker_bots()
+        await _supabase_admin_request(
+            "PATCH",
+            "/rest/v1/maker_bots",
+            params={"enabled": "eq.true"},
+            body={
+                "status": "stopped",
+                "status_message": "أداة Maker Bots مغلقة من لوحة التحكم.",
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+        return
+
+    rows = await _maker_bot_rows()
+    desired: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {}
+    for row in rows:
+        bot_id = row.get("id")
+        if not isinstance(bot_id, str):
+            raise ApiError(503, "إعدادات أحد البوتات المخزنة غير صالحة.")
+        desired[bot_id] = (row, _maker_bot_signature(row))
+
+    for bot_id, (signature, _client, task) in list(_active_maker_bots.items()):
+        desired_entry = desired.get(bot_id)
+        if desired_entry is None or desired_entry[1] != signature or task.done():
+            await _stop_maker_bot(bot_id)
+            if desired_entry is None:
+                await _set_maker_bot_status(
+                    bot_id,
+                    "stopped",
+                    "تم إيقاف البوت من لوحة التحكم.",
+                )
+            if task.done() and desired_entry is not None:
+                try:
+                    task.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    logger.exception("Maker Bot stopped unexpectedly: %s", bot_id)
+                    await _set_maker_bot_status(
+                        bot_id,
+                        "error",
+                        "تعذر تشغيل البوت. تحقق من التوكن وإعدادات Discord.",
+                        enabled=False,
+                    )
+                    desired.pop(bot_id, None)
+
+    for bot_id, (row, signature) in desired.items():
+        if bot_id in _active_maker_bots:
+            continue
+        try:
+            encrypted_token = row["encrypted_token"]
+            token = _maker_bot_fernet().decrypt(
+                encrypted_token.encode("ascii")
+            ).decode("utf-8")
+        except (
+            InvalidToken,
+            ValueError,
+            UnicodeEncodeError,
+            UnicodeDecodeError,
+        ) as error:
+            logger.exception("Could not decrypt Maker Bot token for %s", bot_id)
+            raise ApiError(503, "تعذر فك تشفير توكن أحد البوتات.") from error
+
+        client = _create_maker_bot_client(row)
+        await _set_maker_bot_status(bot_id, "starting", None)
+        task = asyncio.create_task(client.start(token))
+        _active_maker_bots[bot_id] = (signature, client, task)
+
+
+async def _maker_bot_worker() -> None:
+    while True:
+        try:
+            await _reconcile_maker_bots()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Maker Bots reconciliation failed; stopping active bots.")
+            await _stop_all_maker_bots()
+        await asyncio.sleep(MAKER_BOT_POLL_SECONDS)
+
+
+@app.on_event("startup")
+async def start_maker_bot_worker() -> None:
+    global _maker_bot_worker_task
+    _maker_bot_worker_task = asyncio.create_task(_maker_bot_worker())
+
+
+@app.on_event("shutdown")
+async def stop_maker_bot_worker() -> None:
+    global _maker_bot_worker_task
+    worker = _maker_bot_worker_task
+    _maker_bot_worker_task = None
+    if worker is not None:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+    await _stop_all_maker_bots()

@@ -1,14 +1,19 @@
 import unittest
 from unittest.mock import AsyncMock, patch
+from os import environ
 
 import httpx
+import discord
+from cryptography.fernet import Fernet
 
 from main import (
     ApiError,
     app,
     require_authenticated_user,
     require_enabled_tool,
+    require_maker_bots_enabled,
     require_request_limit,
+    _create_maker_bot_client,
 )
 
 
@@ -16,6 +21,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         app.dependency_overrides[require_authenticated_user] = lambda: "test-user"
         app.dependency_overrides[require_enabled_tool] = lambda: None
+        app.dependency_overrides[require_maker_bots_enabled] = lambda: None
         self.client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
@@ -29,6 +35,146 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
+
+    async def test_maker_bot_create_encrypts_token_and_never_returns_it(self) -> None:
+        key = Fernet.generate_key()
+        token = "this-is-a-test-bot-token-that-must-not-leak"
+        row = {
+            "id": "bot-row-id",
+            "application_id": "12345678901234567",
+            "bot_name": "TestBot",
+            "guild_id": "23456789012345678",
+            "voice_channel_id": "34567890123456789",
+            "modules": ["voice_presence", "ping"],
+            "enabled": True,
+            "status": "starting",
+            "status_message": None,
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+        with (
+            patch.dict(environ, {"MAKER_BOT_ENCRYPTION_KEY": key.decode()}),
+            patch(
+                "main.discord_request",
+                new=AsyncMock(
+                    side_effect=[
+                        {"id": "12345678901234567", "username": "TestBot"},
+                        [{"id": "34567890123456789", "type": 2}],
+                    ]
+                ),
+            ),
+            patch(
+                "main._supabase_admin_request",
+                new=AsyncMock(return_value=httpx.Response(201, json=[row])),
+            ) as save_bot,
+        ):
+            response = await self.client.post(
+                "/api/maker-bots",
+                json={
+                    "botToken": token,
+                    "applicationId": "12345678901234567",
+                    "guildId": "23456789012345678",
+                    "voiceChannelId": "34567890123456789",
+                    "modules": ["voice_presence", "ping"],
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(token, response.text)
+        encrypted = save_bot.await_args.kwargs["body"]["encrypted_token"]
+        self.assertNotEqual(encrypted, token)
+        self.assertEqual(Fernet(key).decrypt(encrypted.encode()).decode(), token)
+        self.assertEqual(save_bot.await_args.kwargs["body"]["owner_id"], "test-user")
+
+    async def test_maker_bot_create_rejects_mismatched_application_id(self) -> None:
+        with (
+            patch(
+                "main.discord_request",
+                new=AsyncMock(return_value={"id": "12345678901234567", "username": "Bot"}),
+            ),
+            patch("main._supabase_admin_request", new=AsyncMock()) as save_bot,
+        ):
+            response = await self.client.post(
+                "/api/maker-bots",
+                json={
+                    "botToken": "this-is-a-test-bot-token-that-must-not-leak",
+                    "applicationId": "23456789012345678",
+                    "guildId": "34567890123456789",
+                    "voiceChannelId": "45678901234567890",
+                    "modules": ["ping"],
+                },
+            )
+
+        self.assertEqual(response.status_code, 400)
+        save_bot.assert_not_awaited()
+
+    async def test_maker_bot_list_is_owner_scoped_and_excludes_token(self) -> None:
+        row = {
+            "id": "bot-row-id",
+            "application_id": "12345678901234567",
+            "bot_name": "TestBot",
+            "guild_id": "23456789012345678",
+            "voice_channel_id": "34567890123456789",
+            "modules": ["ping"],
+            "enabled": True,
+            "status": "running",
+            "status_message": None,
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+        with patch(
+            "main._supabase_admin_request",
+            new=AsyncMock(return_value=httpx.Response(200, json=[row])),
+        ) as get_bots:
+            response = await self.client.get("/api/maker-bots")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("encrypted_token", response.text)
+        self.assertEqual(
+            get_bots.await_args.kwargs["params"]["owner_id"],
+            "eq.test-user",
+        )
+        self.assertNotIn("encrypted_token", get_bots.await_args.kwargs["params"]["select"])
+
+    async def test_maker_bot_mutations_cannot_access_another_users_bot(self) -> None:
+        with patch(
+            "main._supabase_admin_request",
+            new=AsyncMock(return_value=httpx.Response(200, json=[])),
+        ) as change_bot:
+            patch_response = await self.client.patch(
+                "/api/maker-bots/00000000-0000-4000-8000-000000000001",
+                json={"enabled": False},
+            )
+            delete_response = await self.client.delete(
+                "/api/maker-bots/00000000-0000-4000-8000-000000000001",
+            )
+
+        self.assertEqual(patch_response.status_code, 404)
+        self.assertEqual(delete_response.status_code, 404)
+        self.assertEqual(change_bot.await_count, 2)
+        for call in change_bot.await_args_list:
+            self.assertEqual(call.kwargs["params"]["owner_id"], "eq.test-user")
+
+    async def test_maker_bot_registers_only_selected_slash_commands(self) -> None:
+        client = _create_maker_bot_client(
+            {
+                "id": "bot-row-id",
+                "application_id": "12345678901234567",
+                "guild_id": "23456789012345678",
+                "voice_channel_id": None,
+                "modules": ["help", "ping"],
+            }
+        )
+
+        self.assertEqual(
+            {
+                command.name
+                for command in client.tree.get_commands(
+                    guild=discord.Object(id=23456789012345678)
+                )
+            },
+            {"help", "ping"},
+        )
+        self.assertFalse(client.intents.message_content)
+        self.assertFalse(client.intents.voice_states)
 
     async def test_api_requires_a_supabase_session(self) -> None:
         app.dependency_overrides.clear()

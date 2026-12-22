@@ -1,8 +1,8 @@
 # TCord API (Python)
 
-The Railway service uses FastAPI and forwards one Discord action at a time.
-Bot tokens are sent in request bodies, used in memory, and never written to
-files or logged. The service does not keep a bot connected between actions.
+The Railway service uses FastAPI. Existing Discord actions forward one request
+at a time; Maker Bots uses a background worker to keep each enabled bot
+connected.
 
 ## Deploy to Railway
 
@@ -36,14 +36,13 @@ files or logged. The service does not keep a bot connected between actions.
    `https://<project-ref>.supabase.co/auth/v1/callback`.
 2. Add `io.supabase.tcord://login-callback/` to Supabase's allowed redirect
    URLs. For web, add each exact app origin as well.
-3. Run [`../supabase/app_control.sql`](../supabase/app_control.sql) and
-   [`../supabase/user_profiles.sql`](../supabase/user_profiles.sql) in the
-   Supabase SQL Editor. The API verifies Supabase sessions and checks both
-   `app_control` and the `bot_servers` row in `tool_control` before every
-   Discord action. The anonymous role can only read these status rows. The
-   profile table generates each user's 8-character ID and stores the device
-   type reported by the app; Row Level Security limits profile reads to their
-   owner.
+3. Run [`../supabase/app_control.sql`](../supabase/app_control.sql),
+   [`../supabase/user_profiles.sql`](../supabase/user_profiles.sql), and
+   [`../supabase/maker_bots.sql`](../supabase/maker_bots.sql) in the Supabase
+   SQL Editor. Re-run `app_control.sql` if it was already applied so the
+   independent `maker_bots` tool switch is added. The anonymous role can read
+   only the app/tool status rows; the bot table denies access to `anon` and
+   `authenticated` and is accessed by the server's service role only.
 4. Change each row's `status` to `close` or `open` in Supabase's Table Editor
    to control app and tool availability. The API rejects actions when either
    the app or tool is closed.
@@ -54,6 +53,34 @@ files or logged. The service does not keep a bot connected between actions.
 Set `SUPABASE_ANON_KEY` to the project's anon/publishable key when building the
 Flutter app and on Railway. The anon key is public; do not use a
 `service_role` or secret key in the app. Keep Row Level Security enabled.
+
+## Maker Bots
+
+Add these server-only variables in Railway:
+
+- `SUPABASE_SERVICE_ROLE_KEY`: the Supabase `service_role` key. Never add it
+  to Flutter build variables or share it in chat.
+- `MAKER_BOT_ENCRYPTION_KEY`: generate a Fernet key locally with
+  `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`
+  and save it as a Railway secret. Keep this key stable and backed up; losing it
+  makes previously saved bot tokens unreadable.
+
+Enter only a Discord **Bot Token** in the app, never a personal Discord account
+token. The app does not save the token on the phone.
+
+Run exactly one Railway replica for this service: the worker and API run in the
+same process, and multiple replicas would attempt to connect each bot more than
+once. Maker Bots tokens are checked against Discord, encrypted before storage,
+and never returned to the mobile app. The bot must already be invited to the
+selected server with the `bot` and `applications.commands` scopes. Grant only
+`View Channel` and `Connect` for the selected voice channel; slash commands do
+not require the Message Content intent.
+
+Each bot can enable `/help`, `/ping`, and/or voice presence. The server checks
+the app switch and the independent `maker_bots` switch every 15 seconds. Closing
+either switch stops active bots; reopening it restarts bots that their owners
+left enabled. Closing the mobile app does not stop them. An individual bot can
+be stopped from its switch in the app or removed with Delete.
 
 ## Discord actions
 
