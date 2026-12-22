@@ -109,27 +109,34 @@ class _LoadingScreenState extends State<LoadingScreen>
       return;
     }
 
-    _hasOpenedHome = true;
-    Navigator.of(context).pushReplacement<void, void>(
-      PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 220),
-        reverseTransitionDuration: Duration.zero,
-        pageBuilder: (context, animation, secondaryAnimation) {
-          return homeBuilder(context);
-        },
-        transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          final slide = Tween<Offset>(
-            begin: const Offset(0, 0.035),
-            end: Offset.zero,
-          ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
-          return SlideTransition(position: slide, child: child);
-        },
-      ),
-    );
+    setState(() => _hasOpenedHome = true);
   }
 
   @override
   Widget build(BuildContext context) {
+    final homeBuilder = widget.homeBuilder;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      transitionBuilder: (child, animation) {
+        final slide = Tween<Offset>(
+          begin: const Offset(0, 0.035),
+          end: Offset.zero,
+        ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
+        return SlideTransition(position: slide, child: child);
+      },
+      child: _hasOpenedHome && homeBuilder != null
+          ? KeyedSubtree(
+              key: const ValueKey<String>('loading-home'),
+              child: homeBuilder(context),
+            )
+          : KeyedSubtree(
+              key: const ValueKey<String>('loading-splash'),
+              child: _buildSplash(context),
+            ),
+    );
+  }
+
+  Widget _buildSplash(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final logoWidth = math.min(
       math.min(size.width * 0.94, 360.0),

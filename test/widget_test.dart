@@ -522,10 +522,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('TCord home'), findsOneWidget);
-    final homeTransition = find.ancestor(
-      of: find.text('TCord home'),
-      matching: find.byType(SlideTransition),
-    );
+    final homeTransition = find
+        .ancestor(
+          of: find.text('TCord home'),
+          matching: find.byType(SlideTransition),
+        )
+        .first;
     expect(
       tester.widget<SlideTransition>(homeTransition).position.value,
       Offset.zero,
