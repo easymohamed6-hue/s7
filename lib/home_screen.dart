@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'settings_screen.dart';
 import 'supabase_status_service.dart';
 import 'tool_availability_gate.dart';
+import 'tools/maker_bots_screen.dart';
 import 'tools/server_hacking_tool.dart';
 import 'widgets/tcord_logo_mark.dart';
 
@@ -29,7 +30,18 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const _background = Color(0xFF0A0D1C);
-  static const _tools = <Widget>[ServerHackingTool()];
+  static const _tools = <_HomeTool>[
+    _HomeTool(
+      toolKey: 'bot_servers',
+      toolName: 'تهكير سيرفرات',
+      child: ServerHackingTool(),
+    ),
+    _HomeTool(
+      toolKey: 'maker_bots',
+      toolName: 'Maker Bots',
+      child: MakerBotsTool(),
+    ),
+  ];
 
   final _toolsController = PageController(viewportFraction: 0.84);
   final _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -72,16 +84,17 @@ class _HomeScreenState extends State<HomeScreen> {
                             setState(() => _currentTool = index);
                           },
                           itemBuilder: (context, index) {
+                            final tool = _tools[index];
                             return Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 7,
                               ),
                               child: Center(
                                 child: ToolAvailabilityGate(
-                                  toolKey: 'bot_servers',
-                                  toolName: 'تهكير سيرفرات',
+                                  toolKey: tool.toolKey,
+                                  toolName: tool.toolName,
                                   checkStatus: widget.checkToolStatus,
-                                  child: _tools[index],
+                                  child: tool.child,
                                 ),
                               ),
                             );
@@ -190,6 +203,18 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
   }
+}
+
+class _HomeTool {
+  const _HomeTool({
+    required this.toolKey,
+    required this.toolName,
+    required this.child,
+  });
+
+  final String toolKey;
+  final String toolName;
+  final Widget child;
 }
 
 class _HomeHeader extends StatelessWidget {

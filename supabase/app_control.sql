@@ -26,7 +26,9 @@ create table if not exists public.tool_control (
 );
 
 insert into public.tool_control (tool_key, status)
-values ('bot_servers', 'open')
+values
+  ('bot_servers', 'open'),
+  ('maker_bots', 'open')
 on conflict (tool_key) do nothing;
 
 alter table public.tool_control enable row level security;

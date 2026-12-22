@@ -33,3 +33,6 @@ create a private profile for each authenticated account. It generates an
 8-character account ID and stores the device model reported by the app. Users
 can view their ID in Settings → About app; only the account owner can read
 their profile through the app.
+
+Maker Bots has its own `maker_bots` status row. Its encrypted bot records and
+Railway setup are documented in [`backend/README.md`](backend/README.md).

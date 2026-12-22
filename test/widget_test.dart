@@ -62,6 +62,35 @@ void main() {
     expect(find.text('حول التطبيق'), findsOneWidget);
   });
 
+  testWidgets('shows Maker Bots behind its independent tool status gate', (
+    tester,
+  ) async {
+    final checkedToolKeys = <String>{};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          checkToolStatus: (toolKey) async {
+            checkedToolKeys.add(toolKey);
+            return true;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(
+      find.byKey(const ValueKey<String>('tools-page-view')),
+      const Offset(-500, 0),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Maker Bots'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('maker-bots-tool-card')),
+      findsOneWidget,
+    );
+    expect(checkedToolKeys, containsAll(['bot_servers', 'maker_bots']));
+  });
+
   testWidgets('shows the account ID and device in about app settings', (
     tester,
   ) async {

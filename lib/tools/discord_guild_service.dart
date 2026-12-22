@@ -1,13 +1,6 @@
-import 'dart:async';
-import 'dart:convert';
-
 import 'package:http/http.dart' as http;
-import 'package:supabase_flutter/supabase_flutter.dart';
 
-const _configuredApiBaseUrl = String.fromEnvironment(
-  'TCORD_API_BASE_URL',
-  defaultValue: 'https://s7-production-0c8ed1f8.up.railway.app',
-);
+import '../tcord_api_client.dart';
 
 class DiscordGuild {
   const DiscordGuild({
@@ -140,35 +133,6 @@ typedef BanGuildMember = Future<void> Function(
   String reason,
 );
 
-Uri _apiUri(String path, Uri? baseUri) {
-  final configuredUri =
-      baseUri ??
-      (_configuredApiBaseUrl.isEmpty
-          ? null
-          : Uri.tryParse(_configuredApiBaseUrl.trim()));
-  if (configuredUri == null ||
-      !configuredUri.hasAuthority ||
-      configuredUri.scheme != 'https' ||
-      configuredUri.userInfo.isNotEmpty) {
-    throw const DiscordGuildException(
-      'رابط خدمة Railway غير مضبوط. استخدم رابط HTTPS عند بناء التطبيق.',
-    );
-  }
-
-  final base = configuredUri.toString().replaceFirst(RegExp(r'/+$'), '');
-  return Uri.parse('$base/api/$path');
-}
-
-String _currentAccessToken(String? suppliedToken) {
-  final accessToken =
-      suppliedToken ??
-      Supabase.instance.client.auth.currentSession?.accessToken;
-  if (accessToken == null || accessToken.isEmpty) {
-    throw const DiscordGuildException('سجّل الدخول عبر Discord أولاً.');
-  }
-  return accessToken;
-}
-
 Future<dynamic> _post(
   String path,
   Map<String, Object?> body, {
@@ -176,43 +140,17 @@ Future<dynamic> _post(
   Uri? baseUri,
   String? accessToken,
 }) async {
-  final requestClient = client ?? http.Client();
-  final closeClient = client == null;
   try {
-    final response = await requestClient
-        .post(
-          _apiUri(path, baseUri),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ${_currentAccessToken(accessToken)}',
-          },
-          body: jsonEncode(body),
-        )
-        .timeout(const Duration(seconds: 25));
-    final decoded = jsonDecode(response.body);
-    if (decoded is! Map<String, dynamic>) {
-      throw const FormatException('Invalid API response');
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      final message = decoded['error'];
-      throw DiscordGuildException(
-        message is String ? message : 'تعذر تنفيذ الطلب. حاول مرة أخرى.',
-      );
-    }
-    if (!decoded.containsKey('data')) {
-      throw const FormatException('Missing API response data');
-    }
-    return decoded['data'];
-  } on TimeoutException {
-    throw const DiscordGuildException('انتهت مهلة الاتصال. حاول مرة أخرى.');
-  } on FormatException {
-    throw const DiscordGuildException(
-      'استجابة غير متوقعة من خدمة Railway. حاول مرة أخرى.',
+    return await requestTcordApi(
+      'POST',
+      path,
+      body: body,
+      client: client,
+      baseUri: baseUri,
+      accessToken: accessToken,
     );
-  } finally {
-    if (closeClient) {
-      requestClient.close();
-    }
+  } on TcordApiException catch (error) {
+    throw DiscordGuildException(error.message);
   }
 }
 
