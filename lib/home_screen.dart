@@ -1,22 +1,38 @@
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'settings_screen.dart';
+import 'supabase_status_service.dart';
+import 'tool_availability_gate.dart';
 import 'tools/server_hacking_tool.dart';
 import 'widgets/tcord_logo_mark.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({
+    super.key,
+    this.checkToolStatus = fetchToolOpenStatus,
+    this.onSignOut,
+    this.avatarUrl,
+    this.accountName = 'حساب Discord',
+  });
+
+  final ToolStatusCheck checkToolStatus;
+  final Future<void> Function()? onSignOut;
+  final String? avatarUrl;
+  final String accountName;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  static const _background = Color(0xFF090909);
+  static const _background = Color(0xFF0A0D1C);
   static const _tools = <Widget>[ServerHackingTool()];
 
   final _toolsController = PageController(viewportFraction: 0.84);
+  final _scaffoldKey = GlobalKey<ScaffoldState>();
   int _currentTool = 0;
 
   @override
@@ -28,11 +44,16 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      key: _scaffoldKey,
       backgroundColor: _background,
+      drawer: _accountDrawer(),
       body: SafeArea(
         child: Column(
           children: [
-            const _HomeHeader(),
+            _HomeHeader(
+              avatarUrl: widget.avatarUrl,
+              onOpenMenu: () => _scaffoldKey.currentState?.openDrawer(),
+            ),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
@@ -55,7 +76,14 @@ class _HomeScreenState extends State<HomeScreen> {
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 7,
                               ),
-                              child: Center(child: _tools[index]),
+                              child: Center(
+                                child: ToolAvailabilityGate(
+                                  toolKey: 'bot_servers',
+                                  toolName: 'تهكير سيرفرات',
+                                  checkStatus: widget.checkToolStatus,
+                                  child: _tools[index],
+                                ),
+                              ),
                             );
                           },
                         ),
@@ -90,10 +118,85 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+
+  Widget _accountDrawer() {
+    return Drawer(
+      backgroundColor: const Color(0xFF11152B),
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 24, 18, 18),
+              child: Row(
+                children: [
+                  _AccountAvatar(avatarUrl: widget.avatarUrl, radius: 25),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text(
+                      widget.accountName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFF4F6FF),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(color: Color(0xFF303653)),
+            ListTile(
+              key: const ValueKey<String>('settings-menu-item'),
+              leading: const Icon(
+                Icons.settings_outlined,
+                color: Color(0xFF72E4FF),
+              ),
+              title: const Text('الإعدادات'),
+              onTap: () {
+                Navigator.of(context).pop();
+                Navigator.of(context).push<void>(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const SettingsScreen(),
+                  ),
+                );
+              },
+            ),
+            const Spacer(),
+            ListTile(
+              key: const ValueKey<String>('drawer-sign-out-item'),
+              leading: const Icon(Icons.logout_rounded),
+              title: const Text('تسجيل الخروج'),
+              onTap: widget.onSignOut == null
+                  ? null
+                  : () {
+                      Navigator.of(context).pop();
+                      _signOut();
+                    },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _signOut() async {
+    try {
+      await widget.onSignOut?.call();
+    } on AuthException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تعذر تسجيل الخروج. حاول مرة أخرى.')),
+      );
+    }
+  }
 }
 
 class _HomeHeader extends StatelessWidget {
-  const _HomeHeader();
+  const _HomeHeader({required this.avatarUrl, required this.onOpenMenu});
+
+  final String? avatarUrl;
+  final VoidCallback onOpenMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -114,10 +217,15 @@ class _HomeHeader extends StatelessWidget {
             child: Row(
               textDirection: TextDirection.ltr,
               children: [
-                const Icon(
-                  Icons.menu_rounded,
-                  color: Color(0xFFE9E9EC),
-                  size: 23,
+                IconButton(
+                  key: const ValueKey<String>('account-menu-button'),
+                  tooltip: 'الحساب والإعدادات',
+                  onPressed: onOpenMenu,
+                  icon: const Icon(
+                    Icons.menu_rounded,
+                    color: Color(0xFFE9E9EC),
+                    size: 23,
+                  ),
                 ),
                 const SizedBox(width: 22),
                 const Text(
@@ -129,33 +237,52 @@ class _HomeHeader extends StatelessWidget {
                   ),
                 ),
                 const Spacer(),
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    const Icon(
-                      Icons.notifications_none_rounded,
-                      color: Color(0xFFE9E9EC),
-                      size: 23,
-                    ),
-                    Positioned(
-                      right: -2,
-                      top: -1,
-                      child: Container(
-                        width: 7,
-                        height: 7,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFC665D8),
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                  ],
+                IconButton(
+                  key: const ValueKey<String>('profile-avatar-button'),
+                  tooltip: 'الحساب والإعدادات',
+                  onPressed: onOpenMenu,
+                  icon: _AccountAvatar(avatarUrl: avatarUrl, radius: 17),
                 ),
               ],
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _AccountAvatar extends StatelessWidget {
+  const _AccountAvatar({required this.avatarUrl, required this.radius});
+
+  final String? avatarUrl;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = avatarUrl;
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: const Color(0xFF202843),
+      child: url == null
+          ? Icon(
+              Icons.person_rounded,
+              color: const Color(0xFF72E4FF),
+              size: radius,
+            )
+          : ClipOval(
+              child: Image.network(
+                url,
+                width: radius * 2,
+                height: radius * 2,
+                fit: BoxFit.cover,
+                errorBuilder: (context, error, stackTrace) => Icon(
+                  Icons.person_rounded,
+                  color: const Color(0xFF72E4FF),
+                  size: radius,
+                ),
+              ),
+            ),
     );
   }
 }

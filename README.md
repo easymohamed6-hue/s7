@@ -20,3 +20,16 @@ samples, guidance on mobile development, and a full API reference.
 
 # s7
 ses7
+
+## Supabase tool availability
+
+Run [`supabase/app_control.sql`](supabase/app_control.sql) in the Supabase SQL
+editor. The `app_control` row controls the whole app; each row in
+`tool_control` controls one tool independently. Set its `status` to `open` or
+`close`. The server hacking tool uses the `bot_servers` key.
+
+Run [`supabase/user_profiles.sql`](supabase/user_profiles.sql) as well to
+create a private profile for each authenticated account. It generates an
+8-character account ID and stores the device model reported by the app. Users
+can view their ID in Settings → About app; only the account owner can read
+their profile through the app.

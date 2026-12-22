@@ -16,10 +16,15 @@ void main() {
           request.url.origin,
           'https://s7-production-0c8ed1f8.up.railway.app',
         );
+        expect(request.headers['authorization'], 'Bearer test-user-token');
         return http.Response(jsonEncode({'data': []}), 200);
       });
 
-      final guilds = await fetchDiscordGuilds('test-token', client: client);
+      final guilds = await fetchDiscordGuilds(
+        'test-token',
+        client: client,
+        accessToken: 'test-user-token',
+      );
 
       expect(guilds, isEmpty);
       client.close();
@@ -46,6 +51,7 @@ void main() {
       '  test-token ',
       client: client,
       baseUri: Uri.parse(_apiBaseUri),
+      accessToken: 'test-user-token',
     );
 
     expect(guilds.single.id, '123');
@@ -68,6 +74,7 @@ void main() {
         'secret-token',
         client: client,
         baseUri: Uri.parse(_apiBaseUri),
+        accessToken: 'test-user-token',
       ),
       throwsA(
         isA<DiscordGuildException>()
@@ -100,6 +107,7 @@ void main() {
       ' general ',
       client: client,
       baseUri: Uri.parse(_apiBaseUri),
+      accessToken: 'test-user-token',
     );
     client.close();
   });
@@ -141,6 +149,7 @@ void main() {
         'general',
         client: client,
         baseUri: Uri.parse(_apiBaseUri),
+        accessToken: 'test-user-token',
       ),
       throwsA(
         isA<DiscordGuildException>().having(
@@ -183,12 +192,14 @@ void main() {
       '123',
       client: client,
       baseUri: Uri.parse(_apiBaseUri),
+      accessToken: 'test-user-token',
     );
     final roles = await fetchDiscordGuildRoles(
       'test-token',
       '123',
       client: client,
       baseUri: Uri.parse(_apiBaseUri),
+      accessToken: 'test-user-token',
     );
 
     expect(requestCount, 2);

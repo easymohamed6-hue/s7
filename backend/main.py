@@ -1,9 +1,13 @@
+import asyncio
+import os
 import re
+import time
+from collections import deque
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -11,6 +15,17 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DISCORD_API = "https://discord.com/api/v10"
 ID_PATTERN = re.compile(r"^\d{1,20}$")
+TOOL_KEY = "bot_servers"
+API_REQUEST_LIMIT = 60
+API_REQUEST_WINDOW_SECONDS = 60
+_user_request_times: dict[str, deque[float]] = {}
+_rate_limit_lock = asyncio.Lock()
+
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("TCORD_ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
 
 
 class ApiError(Exception):
@@ -20,7 +35,7 @@ class ApiError(Exception):
 
 
 class ActionRequest(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     token: str = Field(min_length=1, max_length=300)
     guildId: str | None = Field(default=None, max_length=20)
@@ -58,9 +73,9 @@ class ActionRequest(BaseModel):
 app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["content-type"],
+    allow_headers=["authorization", "content-type"],
 )
 
 
@@ -96,6 +111,139 @@ async def limit_request_size(request: Request, call_next: Any) -> Any:
     response = await call_next(request)
     response.headers["cache-control"] = "no-store"
     return response
+
+
+def _supabase_settings() -> tuple[str, str]:
+    project_url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    anon_key = os.getenv("SUPABASE_ANON_KEY", "").strip()
+    parsed_url = urlparse(project_url)
+    if (
+        parsed_url.scheme != "https"
+        or not parsed_url.netloc
+        or parsed_url.username is not None
+        or parsed_url.password is not None
+        or not anon_key
+    ):
+        raise ApiError(503, "خدمة المصادقة غير مضبوطة على الخادم.")
+    return project_url, anon_key
+
+
+async def _supabase_get(
+    path: str,
+    *,
+    params: dict[str, str] | None = None,
+    access_token: str | None = None,
+) -> httpx.Response:
+    project_url, anon_key = _supabase_settings()
+    headers = {
+        "apikey": anon_key,
+        "Authorization": f"Bearer {access_token or anon_key}",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            return await client.get(
+                f"{project_url}{path}",
+                params=params,
+                headers=headers,
+            )
+    except httpx.HTTPError as error:
+        raise ApiError(503, "تعذر التحقق من إعدادات الأمان.") from error
+
+
+async def require_authenticated_user(request: Request) -> str:
+    authorization = request.headers.get("authorization", "")
+    scheme, separator, access_token = authorization.partition(" ")
+    access_token = access_token.strip()
+    if (
+        not separator
+        or scheme.lower() != "bearer"
+        or not access_token
+        or len(access_token) > 8192
+    ):
+        raise ApiError(401, "يلزم تسجيل الدخول لاستخدام هذه الخدمة.")
+
+    response = await _supabase_get(
+        "/auth/v1/user",
+        access_token=access_token,
+    )
+    if response.status_code in (401, 403):
+        raise ApiError(401, "انتهت جلسة تسجيل الدخول. سجّل الدخول مجددًا.")
+    if response.status_code != 200:
+        raise ApiError(503, "تعذر التحقق من جلسة تسجيل الدخول.")
+    try:
+        user = response.json()
+    except ValueError as error:
+        raise ApiError(503, "استجابة غير متوقعة من خدمة المصادقة.") from error
+    if not isinstance(user, dict) or not isinstance(user.get("id"), str):
+        raise ApiError(401, "جلسة تسجيل الدخول غير صالحة.")
+    return user["id"]
+
+
+async def _require_open_control(
+    table: str,
+    filters: dict[str, str],
+    label: str,
+) -> None:
+    response = await _supabase_get(
+        f"/rest/v1/{table}",
+        params={"select": "status", **filters},
+    )
+    if response.status_code != 200:
+        raise ApiError(503, "تعذر التحقق من حالة التطبيق أو الأداة.")
+    try:
+        rows = response.json()
+    except ValueError as error:
+        raise ApiError(503, "استجابة غير متوقعة من Supabase.") from error
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 1
+        or not isinstance(rows[0], dict)
+        or rows[0].get("status") not in ("open", "close")
+    ):
+        raise ApiError(503, "إعداد حالة التطبيق أو الأداة غير مكتمل.")
+    if rows[0]["status"] != "open":
+        raise ApiError(403, f"{label} مغلق مؤقتًا.")
+
+
+async def require_enabled_tool() -> None:
+    await _require_open_control(
+        "app_control",
+        {"id": "eq.1"},
+        "التطبيق",
+    )
+    await _require_open_control(
+        "tool_control",
+        {"tool_key": f"eq.{TOOL_KEY}"},
+        "الأداة",
+    )
+
+
+async def require_request_limit(
+    user_id: str = Depends(require_authenticated_user),
+) -> None:
+    now = time.monotonic()
+    async with _rate_limit_lock:
+        for tracked_user, request_times in list(_user_request_times.items()):
+            while (
+                request_times
+                and now - request_times[0] >= API_REQUEST_WINDOW_SECONDS
+            ):
+                request_times.popleft()
+            if not request_times:
+                del _user_request_times[tracked_user]
+
+        request_times = _user_request_times.setdefault(user_id, deque())
+        if len(request_times) >= API_REQUEST_LIMIT:
+            raise ApiError(429, "طلبات كثيرة. انتظر قليلًا ثم حاول مجددًا.")
+        request_times.append(now)
+
+
+def _protected_api_dependencies() -> list[Any]:
+    return [
+        Depends(require_authenticated_user),
+        Depends(require_request_limit),
+        Depends(require_enabled_tool),
+    ]
 
 
 def required(value: str | None, label: str, max_length: int) -> str:
@@ -170,7 +318,7 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/api/guilds")
+@app.post("/api/guilds", dependencies=_protected_api_dependencies())
 async def list_guilds(request: ActionRequest) -> dict[str, Any]:
     guilds = await discord_request(request.token, "GET", "/users/@me/guilds")
     if not isinstance(guilds, list):
@@ -189,7 +337,7 @@ async def list_guilds(request: ActionRequest) -> dict[str, Any]:
     )
 
 
-@app.post("/api/channels/list")
+@app.post("/api/channels/list", dependencies=_protected_api_dependencies())
 async def list_channels(request: ActionRequest) -> dict[str, Any]:
     guild_id = required_id(request.guildId, "السيرفر")
     channels = await discord_request(
@@ -211,7 +359,7 @@ async def list_channels(request: ActionRequest) -> dict[str, Any]:
     )
 
 
-@app.post("/api/roles/list")
+@app.post("/api/roles/list", dependencies=_protected_api_dependencies())
 async def list_roles(request: ActionRequest) -> dict[str, Any]:
     guild_id = required_id(request.guildId, "السيرفر")
     roles = await discord_request(
@@ -233,7 +381,7 @@ async def list_roles(request: ActionRequest) -> dict[str, Any]:
     )
 
 
-@app.post("/api/channels/create")
+@app.post("/api/channels/create", dependencies=_protected_api_dependencies())
 async def create_channel(request: ActionRequest) -> dict[str, Any]:
     guild_id = required_id(request.guildId, "السيرفر")
     name = required(request.name, "اسم الروم", 100)
@@ -246,7 +394,7 @@ async def create_channel(request: ActionRequest) -> dict[str, Any]:
     return response_data(result)
 
 
-@app.post("/api/channels/delete")
+@app.post("/api/channels/delete", dependencies=_protected_api_dependencies())
 async def delete_channel(request: ActionRequest) -> dict[str, Any]:
     guild_id = required_id(request.guildId, "السيرفر")
     channel_id = required_id(request.channelId, "الروم")
@@ -267,7 +415,7 @@ async def delete_channel(request: ActionRequest) -> dict[str, Any]:
     return response_data(result)
 
 
-@app.post("/api/roles/create")
+@app.post("/api/roles/create", dependencies=_protected_api_dependencies())
 async def create_role(request: ActionRequest) -> dict[str, Any]:
     guild_id = required_id(request.guildId, "السيرفر")
     name = required(request.name, "اسم الرتبة", 100)
@@ -280,7 +428,7 @@ async def create_role(request: ActionRequest) -> dict[str, Any]:
     return response_data(result)
 
 
-@app.post("/api/roles/delete")
+@app.post("/api/roles/delete", dependencies=_protected_api_dependencies())
 async def delete_role(request: ActionRequest) -> dict[str, Any]:
     guild_id = required_id(request.guildId, "السيرفر")
     role_id = required_id(request.roleId, "الرتبة")
@@ -310,7 +458,7 @@ async def delete_role(request: ActionRequest) -> dict[str, Any]:
     return response_data(result)
 
 
-@app.post("/api/messages/send")
+@app.post("/api/messages/send", dependencies=_protected_api_dependencies())
 async def send_message(request: ActionRequest) -> dict[str, Any]:
     guild_id = required_id(request.guildId, "السيرفر")
     channel_id = required_id(request.channelId, "الروم")
@@ -341,7 +489,7 @@ async def send_message(request: ActionRequest) -> dict[str, Any]:
     return response_data(result)
 
 
-@app.post("/api/members/ban")
+@app.post("/api/members/ban", dependencies=_protected_api_dependencies())
 async def ban_member(request: ActionRequest) -> dict[str, Any]:
     guild_id = required_id(request.guildId, "السيرفر")
     user_id = required_id(request.userId, "معرّف العضو")

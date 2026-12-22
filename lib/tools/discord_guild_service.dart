@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 const _configuredApiBaseUrl = String.fromEnvironment(
   'TCORD_API_BASE_URL',
@@ -158,11 +159,22 @@ Uri _apiUri(String path, Uri? baseUri) {
   return Uri.parse('$base/api/$path');
 }
 
+String _currentAccessToken(String? suppliedToken) {
+  final accessToken =
+      suppliedToken ??
+      Supabase.instance.client.auth.currentSession?.accessToken;
+  if (accessToken == null || accessToken.isEmpty) {
+    throw const DiscordGuildException('سجّل الدخول عبر Discord أولاً.');
+  }
+  return accessToken;
+}
+
 Future<dynamic> _post(
   String path,
   Map<String, Object?> body, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   final requestClient = client ?? http.Client();
   final closeClient = client == null;
@@ -170,7 +182,10 @@ Future<dynamic> _post(
     final response = await requestClient
         .post(
           _apiUri(path, baseUri),
-          headers: const {'Content-Type': 'application/json'},
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ${_currentAccessToken(accessToken)}',
+          },
           body: jsonEncode(body),
         )
         .timeout(const Duration(seconds: 25));
@@ -205,12 +220,14 @@ Future<List<DiscordGuild>> fetchDiscordGuilds(
   String token, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   final data = await _post(
     'guilds',
     {'token': token.trim()},
     client: client,
     baseUri: baseUri,
+    accessToken: accessToken,
   );
   if (data is! List) {
     throw const DiscordGuildException('استجابة غير متوقعة من الخدمة.');
@@ -230,12 +247,14 @@ Future<List<DiscordChannel>> fetchDiscordGuildChannels(
   String guildId, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   final data = await _post(
     'channels/list',
     {'token': token.trim(), 'guildId': guildId},
     client: client,
     baseUri: baseUri,
+    accessToken: accessToken,
   );
   if (data is! List) {
     throw const DiscordGuildException('استجابة غير متوقعة من الخدمة.');
@@ -255,12 +274,14 @@ Future<List<DiscordRole>> fetchDiscordGuildRoles(
   String guildId, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   final data = await _post(
     'roles/list',
     {'token': token.trim(), 'guildId': guildId},
     client: client,
     baseUri: baseUri,
+    accessToken: accessToken,
   );
   if (data is! List) {
     throw const DiscordGuildException('استجابة غير متوقعة من الخدمة.');
@@ -281,6 +302,7 @@ Future<void> createDiscordGuildChannel(
   String name, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   final normalizedName = name.trim();
   if (normalizedName.isEmpty || normalizedName.length > 100) {
@@ -293,6 +315,7 @@ Future<void> createDiscordGuildChannel(
     {'token': token.trim(), 'guildId': guildId, 'name': normalizedName},
     client: client,
     baseUri: baseUri,
+    accessToken: accessToken,
   );
 }
 
@@ -302,12 +325,14 @@ Future<void> deleteDiscordGuildChannel(
   String channelId, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   await _post(
     'channels/delete',
     {'token': token.trim(), 'guildId': guildId, 'channelId': channelId},
     client: client,
     baseUri: baseUri,
+    accessToken: accessToken,
   );
 }
 
@@ -317,6 +342,7 @@ Future<void> createDiscordGuildRole(
   String name, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   final normalizedName = name.trim();
   if (normalizedName.isEmpty || normalizedName.length > 100) {
@@ -329,6 +355,7 @@ Future<void> createDiscordGuildRole(
     {'token': token.trim(), 'guildId': guildId, 'name': normalizedName},
     client: client,
     baseUri: baseUri,
+    accessToken: accessToken,
   );
 }
 
@@ -338,12 +365,14 @@ Future<void> deleteDiscordGuildRole(
   String roleId, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   await _post(
     'roles/delete',
     {'token': token.trim(), 'guildId': guildId, 'roleId': roleId},
     client: client,
     baseUri: baseUri,
+    accessToken: accessToken,
   );
 }
 
@@ -354,6 +383,7 @@ Future<void> sendDiscordGuildMessage(
   String content, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   final normalizedContent = content.trim();
   if (normalizedContent.isEmpty || normalizedContent.length > 2000) {
@@ -369,6 +399,7 @@ Future<void> sendDiscordGuildMessage(
     },
     client: client,
     baseUri: baseUri,
+    accessToken: accessToken,
   );
 }
 
@@ -379,6 +410,7 @@ Future<void> banDiscordGuildMember(
   String reason, {
   http.Client? client,
   Uri? baseUri,
+  String? accessToken,
 }) async {
   await _post(
     'members/ban',
@@ -390,5 +422,6 @@ Future<void> banDiscordGuildMember(
     },
     client: client,
     baseUri: baseUri,
+    accessToken: accessToken,
   );
 }

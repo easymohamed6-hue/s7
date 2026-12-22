@@ -3,11 +3,19 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from main import app
+from main import (
+    ApiError,
+    app,
+    require_authenticated_user,
+    require_enabled_tool,
+    require_request_limit,
+)
 
 
 class ApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
+        app.dependency_overrides[require_authenticated_user] = lambda: "test-user"
+        app.dependency_overrides[require_enabled_tool] = lambda: None
         self.client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://test",
@@ -15,11 +23,72 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self) -> None:
         await self.client.aclose()
+        app.dependency_overrides.clear()
 
     async def test_health(self) -> None:
         response = await self.client.get("/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
+
+    async def test_api_requires_a_supabase_session(self) -> None:
+        app.dependency_overrides.clear()
+        response = await self.client.post(
+            "/api/guilds",
+            json={"token": "test-token"},
+        )
+
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("تسجيل الدخول", response.json()["error"])
+
+    async def test_api_accepts_a_verified_supabase_session(self) -> None:
+        app.dependency_overrides.pop(require_authenticated_user)
+        with (
+            patch(
+                "main._supabase_get",
+                new=AsyncMock(
+                    return_value=httpx.Response(200, json={"id": "verified-user"})
+                ),
+            ) as verify_session,
+            patch("main.discord_request", new=AsyncMock(return_value=[])),
+        ):
+            response = await self.client.post(
+                "/api/guilds",
+                headers={"Authorization": "Bearer verified-session"},
+                json={"token": "test-token"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        verify_session.assert_awaited_once_with(
+            "/auth/v1/user",
+            access_token="verified-session",
+        )
+
+    async def test_api_checks_app_and_tool_controls(self) -> None:
+        app.dependency_overrides.pop(require_enabled_tool)
+        with patch(
+            "main._require_open_control",
+            new=AsyncMock(
+                side_effect=[
+                    None,
+                    ApiError(403, "الأداة مغلقة مؤقتًا."),
+                ]
+            ),
+        ) as check_control:
+            response = await self.client.post(
+                "/api/guilds",
+                json={"token": "test-token"},
+            )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(check_control.await_count, 2)
+
+    async def test_rate_limit_rejects_excess_requests_for_a_user(self) -> None:
+        with patch("main.API_REQUEST_LIMIT", 1):
+            await require_request_limit("rate-limit-test-user")
+            with self.assertRaises(ApiError) as error:
+                await require_request_limit("rate-limit-test-user")
+
+        self.assertEqual(error.exception.status_code, 429)
 
     async def test_channel_delete_rejects_ids_outside_selected_guild(self) -> None:
         with patch(

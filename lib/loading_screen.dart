@@ -22,7 +22,6 @@ class _LoadingScreenState extends State<LoadingScreen>
   late final CurvedAnimation _nameOpacity;
   late final CurvedAnimation _taglineOpacity;
   late final CurvedAnimation _loadingLineOpacity;
-  late final CurvedAnimation _logoZoom;
   bool _hasOpenedHome = false;
   bool _pulseStarted = false;
   bool _showLoadingLine = false;
@@ -61,10 +60,6 @@ class _LoadingScreenState extends State<LoadingScreen>
       parent: _loadingController,
       curve: const Interval(0, 0.12, curve: Curves.easeOut),
     );
-    _logoZoom = CurvedAnimation(
-      parent: _loadingController,
-      curve: const Interval(0.85, 1, curve: Curves.easeInCubic),
-    );
     _timelineController.forward();
   }
 
@@ -73,7 +68,6 @@ class _LoadingScreenState extends State<LoadingScreen>
     _nameOpacity.dispose();
     _taglineOpacity.dispose();
     _loadingLineOpacity.dispose();
-    _logoZoom.dispose();
     _timelineController
       ..removeListener(_startFinalPulse)
       ..removeStatusListener(_handleTimelineStatus)
@@ -118,10 +112,17 @@ class _LoadingScreenState extends State<LoadingScreen>
     _hasOpenedHome = true;
     Navigator.of(context).pushReplacement<void, void>(
       PageRouteBuilder<void>(
-        transitionDuration: Duration.zero,
+        transitionDuration: const Duration(milliseconds: 220),
         reverseTransitionDuration: Duration.zero,
         pageBuilder: (context, animation, secondaryAnimation) {
           return homeBuilder(context);
+        },
+        transitionsBuilder: (context, animation, secondaryAnimation, child) {
+          final slide = Tween<Offset>(
+            begin: const Offset(0, 0.035),
+            end: Offset.zero,
+          ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation);
+          return SlideTransition(position: slide, child: child);
         },
       ),
     );
@@ -135,46 +136,24 @@ class _LoadingScreenState extends State<LoadingScreen>
       size.height * 0.47,
     );
     final logoHeight = logoWidth * (220 / 320);
-    final targetZoom = math.max(
-      2.4,
-      math.max(size.width / logoWidth, size.height / logoHeight) * 0.82,
-    );
-    final zoomAnimation = widget.homeBuilder == null || !_showLoadingLine
-        ? const AlwaysStoppedAnimation<double>(1)
-        : Tween<double>(begin: 1, end: targetZoom).animate(_logoZoom);
     return Scaffold(
       body: AnimatedBuilder(
-        animation: Listenable.merge([_timelineController, _loadingController]),
+        animation: _timelineController,
         builder: (context, child) {
           final backgroundProgress = (_timelineController.value / 0.08)
               .clamp(0.0, 1.0)
               .toDouble();
-          final flashProgress = _showLoadingLine
-              ? ((_loadingController.value - 0.9) / 0.1)
-                    .clamp(0.0, 1.0)
-                    .toDouble()
-              : 0.0;
-          final flashOpacity = flashProgress < 0.55
-              ? Curves.easeIn.transform(flashProgress / 0.55) * 0.78
-              : Curves.easeOut.transform((1 - flashProgress) / 0.45) * 0.78;
           return Stack(
             fit: StackFit.expand,
             children: [
               ColoredBox(
                 color: Color.lerp(
-                  Colors.black,
-                  const Color(0xFF070914),
+                  const Color(0xFF0A1022),
+                  const Color(0xFF11152B),
                   backgroundProgress,
                 )!,
                 child: child,
               ),
-              if (widget.homeBuilder != null && flashOpacity > 0)
-                IgnorePointer(
-                  child: ColoredBox(
-                    color: const Color(0xFFF4F6FF)
-                        .withValues(alpha: flashOpacity),
-                  ),
-                ),
             ],
           );
         },
@@ -182,17 +161,14 @@ class _LoadingScreenState extends State<LoadingScreen>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ScaleTransition(
-                scale: zoomAnimation,
-                child: SizedBox(
-                  width: logoWidth,
-                  height: logoHeight,
-                  child: RepaintBoundary(
-                    child: CustomPaint(
-                      painter: _TCordLogoPainter(
-                        timeline: _timelineController,
-                        pulse: _pulseController,
-                      ),
+              SizedBox(
+                width: logoWidth,
+                height: logoHeight,
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _TCordLogoPainter(
+                      timeline: _timelineController,
+                      pulse: _pulseController,
                     ),
                   ),
                 ),

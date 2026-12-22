@@ -77,7 +77,7 @@ class ServerHackingTool extends StatelessWidget {
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             const Text(
-                              'سيرفرات البوت',
+                              'تهكير سيرفرات',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(

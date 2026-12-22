@@ -3,21 +3,26 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tcord/home_screen.dart';
 import 'package:tcord/loading_screen.dart';
+import 'package:tcord/settings_screen.dart';
 import 'package:tcord/tools/bot_token_screen.dart';
 import 'package:tcord/tools/discord_guild_service.dart';
 import 'package:tcord/tools/guild_dashboard_screen.dart';
+import 'package:tcord/user_profile_service.dart';
 
 void main() {
   testWidgets('shows TCord branding, version, and horizontal tool cards', (
     tester,
   ) async {
-    await tester.pumpWidget(const MaterialApp(home: HomeScreen()));
+    await tester.pumpWidget(
+      MaterialApp(home: HomeScreen(checkToolStatus: (_) async => true)),
+    );
+    await tester.pumpAndSettle();
 
     expect(find.text('الرئيسية'), findsOneWidget);
     expect(find.text('T'), findsOneWidget);
     expect(find.text('Cord'), findsOneWidget);
     expect(find.text('TCORD BETA VERSION 1.0'), findsOneWidget);
-    expect(find.text('سيرفرات البوت'), findsOneWidget);
+    expect(find.text('تهكير سيرفرات'), findsOneWidget);
     expect(
       tester
           .widget<PageView>(find.byKey(const ValueKey('tools-page-view')))
@@ -37,6 +42,47 @@ void main() {
       findsOneWidget,
     );
     expect(find.byType(BottomNavigationBar), findsNothing);
+
+    await tester.tap(
+      find.byKey(const ValueKey<String>('profile-avatar-button')),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey<String>('settings-menu-item')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('drawer-sign-out-item')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const ValueKey<String>('settings-menu-item')));
+    await tester.pumpAndSettle();
+    expect(find.text('الإعدادات'), findsOneWidget);
+    expect(find.text('حول التطبيق'), findsOneWidget);
+  });
+
+  testWidgets('shows the account ID and device in about app settings', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AboutAppScreen(
+          loadProfile: () async => const UserProfile(
+            publicId: 'A1B2C3D4',
+            deviceType: 'Google Pixel',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('A1B2C3D4'), findsOneWidget);
+    expect(find.text('Google Pixel'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('copy-user-id-button')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('shows screenshot-style guild rows and back navigation', (
@@ -372,14 +418,15 @@ void main() {
     );
   });
 
-  testWidgets('starts on black without text or a progress indicator', (
+  testWidgets('starts with brand colors without a progress indicator', (
     tester,
   ) async {
     await tester.pumpWidget(const MaterialApp(home: LoadingScreen()));
 
     expect(
       find.byWidgetPredicate(
-        (widget) => widget is ColoredBox && widget.color == Colors.black,
+        (widget) =>
+            widget is ColoredBox && widget.color == const Color(0xFF0A1022),
       ),
       findsOneWidget,
     );
@@ -443,7 +490,7 @@ void main() {
     );
   });
 
-  testWidgets('waits for the tagline before the final zoom transition', (
+  testWidgets('waits for the tagline before the lightweight home transition', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -473,6 +520,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 3800));
     expect(find.text('TCord home'), findsNothing);
     await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('TCord home'), findsOneWidget);
+    final homeTransition = find.ancestor(
+      of: find.text('TCord home'),
+      matching: find.byType(SlideTransition),
+    );
+    expect(
+      tester.widget<SlideTransition>(homeTransition).position.value,
+      Offset.zero,
+    );
   });
 }

@@ -3,16 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-const _defaultProjectUrl = 'https://uowhbqhtsuorlxtxynyt.supabase.co';
-const _projectUrl = String.fromEnvironment(
-  'SUPABASE_URL',
-  defaultValue: _defaultProjectUrl,
-);
-const _anonKey = String.fromEnvironment(
-  'SUPABASE_ANON_KEY',
-  defaultValue:
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVvd2hicWh0c3Vvcmx4dHh5bnl0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc4NTcxMzEsImV4cCI6MjExMzQzMzEzMX0.nmpRlpF1iayd4L9aP76fgt3V7UdvQb5vkGGqxMo208g',
-);
+import 'supabase_config.dart';
 
 class SupabaseStatusException implements Exception {
   const SupabaseStatusException(this.message);
@@ -23,25 +14,65 @@ class SupabaseStatusException implements Exception {
   String toString() => message;
 }
 
+typedef ToolStatusCheck = Future<bool> Function(String toolKey);
+
 Future<bool> fetchAppOpenStatus({
   http.Client? client,
   Uri? projectUrl,
   String? anonKey,
+}) {
+  return _fetchOpenStatus(
+    table: 'app_control',
+    filters: const {'id': 'eq.1'},
+    subject: 'التطبيق',
+    client: client,
+    projectUrl: projectUrl,
+    anonKey: anonKey,
+  );
+}
+
+Future<bool> fetchToolOpenStatus(
+  String toolKey, {
+  http.Client? client,
+  Uri? projectUrl,
+  String? anonKey,
 }) async {
-  final baseUri = projectUrl ?? Uri.tryParse(_projectUrl);
-  final key = anonKey ?? _anonKey;
+  final normalizedToolKey = toolKey.trim();
+  if (normalizedToolKey.isEmpty) {
+    throw const SupabaseStatusException('مفتاح الأداة غير مضبوط.');
+  }
+  return _fetchOpenStatus(
+    table: 'tool_control',
+    filters: {'tool_key': 'eq.$normalizedToolKey'},
+    subject: 'الأداة',
+    client: client,
+    projectUrl: projectUrl,
+    anonKey: anonKey,
+  );
+}
+
+Future<bool> _fetchOpenStatus({
+  required String table,
+  required Map<String, String> filters,
+  required String subject,
+  http.Client? client,
+  Uri? projectUrl,
+  String? anonKey,
+}) async {
+  final baseUri = projectUrl ?? Uri.tryParse(supabaseProjectUrl);
+  final key = anonKey ?? supabaseAnonKey;
   if (baseUri == null ||
       !baseUri.hasAuthority ||
       baseUri.scheme != 'https' ||
       key.trim().isEmpty) {
-    throw const SupabaseStatusException(
-      'تعذر التحقق من حالة التطبيق. تحقق من إعداد Supabase.',
+    throw SupabaseStatusException(
+      'تعذر التحقق من حالة $subject. تحقق من إعداد Supabase.',
     );
   }
 
   final base = baseUri.toString().replaceFirst(RegExp(r'/+$'), '');
-  final uri = Uri.parse('$base/rest/v1/app_control')
-      .replace(queryParameters: const {'select': 'status', 'id': 'eq.1'});
+  final uri = Uri.parse('$base/rest/v1/$table')
+      .replace(queryParameters: {'select': 'status', ...filters});
   final requestClient = client ?? http.Client();
   final closeClient = client == null;
   try {
@@ -59,16 +90,14 @@ Future<bool> fetchAppOpenStatus({
         .timeout(const Duration(seconds: 10));
 
     if (response.statusCode != 200) {
-      throw const SupabaseStatusException(
-        'تعذر التحقق من حالة التطبيق. تحقق من إعدادات جدول Supabase.',
+      throw SupabaseStatusException(
+        'تعذر التحقق من حالة $subject. تحقق من إعدادات جدول Supabase.',
       );
     }
 
     final data = jsonDecode(response.body);
     if (data is! List || data.length != 1) {
-      throw const SupabaseStatusException(
-        'تعذر قراءة صف حالة التطبيق في Supabase.',
-      );
+      throw SupabaseStatusException('تعذر قراءة حالة $subject في Supabase.');
     }
     final row = data.single;
     if (row is! Map<String, dynamic> || row['status'] is! String) {
