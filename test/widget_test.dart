@@ -85,6 +85,33 @@ void main() {
     );
   });
 
+  testWidgets('can retry recording the device type from about settings', (
+    tester,
+  ) async {
+    String? deviceType;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AboutAppScreen(
+          loadProfile: () async =>
+              UserProfile(publicId: 'A1B2C3D4', deviceType: deviceType),
+          recordDevice: () async {
+            deviceType = 'Google Pixel';
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('لم يتم تسجيل نوع الجهاز بعد'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<String>('record-device-button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Google Pixel'), findsOneWidget);
+    expect(find.text('لم يتم تسجيل نوع الجهاز بعد'), findsNothing);
+  });
+
   testWidgets('shows screenshot-style guild rows and back navigation', (
     tester,
   ) async {

@@ -1,12 +1,18 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'user_profile_service.dart';
 
 class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key, this.loadProfile = fetchCurrentUserProfile});
+  const SettingsScreen({
+    super.key,
+    this.loadProfile = fetchCurrentUserProfile,
+    this.recordDevice = recordCurrentDeviceType,
+  });
 
   final UserProfileLoader loadProfile;
+  final DeviceTypeRecorder recordDevice;
 
   @override
   Widget build(BuildContext context) {
@@ -35,7 +41,10 @@ class SettingsScreen extends StatelessWidget {
                 trailing: const Icon(Icons.chevron_left_rounded),
                 onTap: () => Navigator.of(context).push<void>(
                   MaterialPageRoute<void>(
-                    builder: (_) => AboutAppScreen(loadProfile: loadProfile),
+                    builder: (_) => AboutAppScreen(
+                      loadProfile: loadProfile,
+                      recordDevice: recordDevice,
+                    ),
                   ),
                 ),
               ),
@@ -48,9 +57,14 @@ class SettingsScreen extends StatelessWidget {
 }
 
 class AboutAppScreen extends StatefulWidget {
-  const AboutAppScreen({super.key, this.loadProfile = fetchCurrentUserProfile});
+  const AboutAppScreen({
+    super.key,
+    this.loadProfile = fetchCurrentUserProfile,
+    this.recordDevice = recordCurrentDeviceType,
+  });
 
   final UserProfileLoader loadProfile;
+  final DeviceTypeRecorder recordDevice;
 
   @override
   State<AboutAppScreen> createState() => _AboutAppScreenState();
@@ -58,6 +72,7 @@ class AboutAppScreen extends StatefulWidget {
 
 class _AboutAppScreenState extends State<AboutAppScreen> {
   late Future<UserProfile> _profileFuture;
+  bool _isRecordingDevice = false;
 
   @override
   void initState() {
@@ -70,6 +85,38 @@ class _AboutAppScreenState extends State<AboutAppScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('تم نسخ المعرّف.')));
+  }
+
+  Future<void> _recordDeviceAndReload() async {
+    if (_isRecordingDevice) return;
+    setState(() => _isRecordingDevice = true);
+    try {
+      await widget.recordDevice();
+      if (!mounted) return;
+      setState(() {
+        _profileFuture = widget.loadProfile();
+      });
+    } on PostgrestException {
+      _showDeviceError(
+        'تعذر حفظ نوع الجهاز. تأكد من تشغيل user_profiles.sql في Supabase.',
+      );
+    } on PlatformException {
+      _showDeviceError('تعذر قراءة معلومات الجهاز.');
+    } on MissingPluginException {
+      _showDeviceError('معلومات الجهاز غير متاحة على هذا النظام.');
+    } on AuthException {
+      _showDeviceError('انتهت جلسة الدخول. سجّل الدخول مجددًا.');
+    } finally {
+      if (mounted) {
+        setState(() => _isRecordingDevice = false);
+      }
+    }
+  }
+
+  void _showDeviceError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -122,6 +169,17 @@ class _AboutAppScreenState extends State<AboutAppScreen> {
                   title: 'نوع الجهاز',
                   value: profile.deviceType ?? 'لم يتم تسجيل نوع الجهاز بعد',
                   icon: Icons.phone_android_rounded,
+                  trailing: profile.deviceType == null
+                      ? TextButton(
+                          key: const ValueKey<String>('record-device-button'),
+                          onPressed: _isRecordingDevice
+                              ? null
+                              : _recordDeviceAndReload,
+                          child: Text(
+                            _isRecordingDevice ? 'جارٍ الحفظ' : 'تسجيل',
+                          ),
+                        )
+                      : null,
                 ),
                 const Padding(
                   padding: EdgeInsets.all(8),

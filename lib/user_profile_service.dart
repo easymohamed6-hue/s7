@@ -19,6 +19,7 @@ class UserProfile {
 }
 
 typedef UserProfileLoader = Future<UserProfile> Function();
+typedef DeviceTypeRecorder = Future<void> Function();
 
 Future<UserProfile> fetchCurrentUserProfile() async {
   final user = Supabase.instance.client.auth.currentUser;
